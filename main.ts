@@ -1,8 +1,10 @@
-// Token Radar (radar-2): a token launch radar for make.fun's token-radar-01.
+// Token Radar (radar-3): a token launch radar for make.fun's token-radar-01.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or
-// --input <file|dir>), scores every launch candidate with the calibrated
-// model in lib/model.ts, writes the ranked board to /output/board.json and
+// --input <file|dir>), fits the value model and the token-odds model in
+// lib/model.ts on the snapshot's own figures — every term earning its place
+// by lowering the held-out miss in both the leave-one-out and the
+// walk-forward test — writes the ranked board to /output/board.json and
 // the dashboard's data beside it, copies this repository's dashboard/ and
 // screenshots/ to /output, and writes /output/dossier.json with the vendored
 // make.fun library — the summary the judge reads.
@@ -90,7 +92,8 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: market multiple ${radar.calibration.market_multiple} over ${radar.calibration.live_count} live tokens, median pre-token age ${radar.calibration.median_age_days} days\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.offlist_size} off-list, ${radar.live_size} live set aside)\n` +
+    `token radar: value model ${radar.value.kept_terms.join(' + ') || 'flat'} over ${radar.value.comps} priced comps, walk-forward miss x${radar.value.walk_forward_miss.toFixed(2)} (flat x${radar.value.baseline_walk_forward.toFixed(2)})\n` +
+    `token radar: token odds ${radar.odds.kept_terms.join(' + ') || 'base rate'} over ${radar.odds.peers} peers, walk-forward Brier ${radar.odds.walk_forward_brier.toFixed(3)} (base ${radar.odds.baseline_walk_forward.toFixed(3)})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
