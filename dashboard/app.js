@@ -386,6 +386,20 @@
 
   readHash();
   render();
+  // Deep links work after the page has loaded too: a hash change (back and
+  // forward, or a pasted link) re-reads the state and re-renders. writeHash
+  // uses replaceState, which fires no hashchange, so there is no loop.
+  window.addEventListener('hashchange', function () {
+    state.q = '';
+    state.category = 'all';
+    state.chain = 'all';
+    state.tab = 'pre-token';
+    state.selected = null;
+    state.live = null;
+    if (dialog.open) dialog.close();
+    readHash();
+    render();
+  });
   window.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && dialog.open) dialog.close();
   });

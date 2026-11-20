@@ -310,8 +310,11 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration, model: 
     model: {
       market_multiple: calibration.market_multiple,
       growth_score: round4(s.growthScore),
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
+      // Full precision, not rounded: the dashboard recomputes the implied
+      // value from these two multipliers, and a rounded multiplier would
+      // recompute to a different dollar figure than the board carries.
+      growth_multiplier: s.growthMult,
+      maturity_multiplier: s.maturityMult,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
