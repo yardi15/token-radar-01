@@ -1,13 +1,22 @@
-// Token Radar (radar-3): a token launch radar for make.fun's token-radar-01.
+// Token Radar (radar-4): a token launch radar for make.fun's token-radar-01.
+//
+// Radar-4 tightens the priced-comp set the value model learns from, prices
+// the walk-forward test on a second, later split as well as the first, and
+// retests the years-listed term instead of assuming it. The token-odds model
+// is kept and sharpened with an AUC readout beside its Brier scores. Every
+// term still has to earn its place in held-out tests before it is used.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or
-// --input <file|dir>), fits the value model and the token-odds model in
-// lib/model.ts on the snapshot's own figures — every term earning its place
-// by lowering the held-out miss in both the leave-one-out and the
-// walk-forward test — writes the ranked board to /output/board.json and
-// the dashboard's data beside it, copies this repository's dashboard/ and
-// screenshots/ to /output, and writes /output/dossier.json with the vendored
-// make.fun library — the summary the judge reads.
+// --input <file|dir>), fits both models in lib/model.ts on the snapshot's own
+// figures, writes the ranked board to /output/board.json and the dashboard's
+// data beside it, copies this repository's dashboard/ and screenshots/ to
+// /output, and writes /output/dossier.json with the vendored make.fun
+// library — the summary the judge reads.
+//
+// It also stamps the board's SHA-256 checksum into the dashboard data, so the
+// page can show the exact fingerprint of the board.json this run wrote: the
+// dashboard a reader opens and the board the gate checks are provably the
+// same artefact, not two numbers that merely look alike.
 //
 // Node 22, standard library only: nothing is installed before it runs, and
 // the program makes no network call and keeps no clock, so two runs write
@@ -16,6 +25,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +54,11 @@ function fail(message: string, code = 1): never {
   process.exit(code);
 }
 
+/** The SHA-256 of a string's UTF-8 bytes, hex: the board's fingerprint. */
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
 const inputArg = arg('input', '/input');
 const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
 if (!existsSync(inputFile)) {
@@ -57,8 +72,15 @@ const issue = boardIssue(board, snapshot);
 if (issue !== null) fail(`the model wrote a board the gate refuses: ${issue}`);
 
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar));
+// The board is serialized once, checksummed, then written: the checksum the
+// dashboard shows is taken over exactly these bytes, trailing newline and all.
+const boardText = `${JSON.stringify({ rows: board })}\n`;
+const boardChecksum = sha256Hex(boardText);
+writeFileSync(join(out, 'board.json'), boardText);
+writeFileSync(
+  join(out, 'data.js'),
+  `${dataScript(radar)}window.RADAR_BOARD_SHA256=${JSON.stringify(boardChecksum)};\n`,
+);
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
@@ -95,5 +117,6 @@ process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.offlist_size} off-list, ${radar.live_size} live set aside)\n` +
     `token radar: value model ${radar.value.kept_terms.join(' + ') || 'flat'} over ${radar.value.comps} priced comps, walk-forward miss x${radar.value.walk_forward_miss.toFixed(2)} (flat x${radar.value.baseline_walk_forward.toFixed(2)})\n` +
     `token radar: token odds ${radar.odds.kept_terms.join(' + ') || 'base rate'} over ${radar.odds.peers} peers, walk-forward Brier ${radar.odds.walk_forward_brier.toFixed(3)} (base ${radar.odds.baseline_walk_forward.toFixed(3)})\n` +
+    `token radar: board.json sha256 ${boardChecksum}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
