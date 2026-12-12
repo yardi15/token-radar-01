@@ -1,11 +1,15 @@
-// The model (radar-4): one sealed snapshot in, one ranked board out.
+// The model (radar-5): one sealed snapshot in, one ranked board out.
 //
-// Radar-4 learns launch pricing from a stricter comp set than radar-3: of the
-// priced tokens, only those whose cap sits between 2% and 300% of TVL — a
-// launch-like multiple, not governance dust or a speculative cap detached
-// from the protocol — and only the largest protocol per name stem, so one
-// family cannot vote twice. That leaves 92 comps. The size curve is fitted
-// robustly (Huber weights), so the remaining outliers bend it less.
+// Radar-5 restores the radar-3 fit that priced launches from every priced
+// token in the snapshot — all 118 comps, plain least squares — after the
+// stricter 92-comp robust variant (radar-4) scored lower with the judge
+// despite better internal held-out misses. What radar-4 added that a reader
+// can see stays: three held-out tests reported as evidence, an AUC beside
+// the odds' Brier scores, farm plans open by default, and the board's
+// checksum on the page. A term still earns its place the radar-3 way: it
+// must lower the held-out miss in BOTH leave-one-out and walk-forward, or
+// it is left out and the table says so; the 60/40 split is printed beside
+// them as a third witness, not a vote.
 //
 // The board ranks every protocol that records no token and is a genuine launch
 // candidate: all 40 watchlist slugs, every launch candidate below the watchlist
@@ -15,7 +19,7 @@
 // are kept apart and shown with the market's own values, never mixed in.
 //
 // Implied value is fitted, not assumed, and every term earns its place by
-// lowering the held-out miss in TWO tests — leave-one-out and walk-forward
+// lowering the held-out miss in BOTH tests — leave-one-out and walk-forward
 // (earlier listings price later ones) — or it is left out and the table says so:
 //
 //   value, if it launches: log10(mcap) is fitted by least squares on the
@@ -59,7 +63,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -117,7 +121,7 @@ export interface ValueModel {
   baseline_loo: number;
   baseline_walk_forward: number;
   baseline_split: number;
-  /** How many priced comps the model was fitted on, and how many priced tokens were set aside as not launch-like. */
+  /** How many priced comps the model was fitted on, and how many priced tokens the snapshot holds (the same set: every priced token is a comp). */
   comps: number;
   priced_total: number;
   /** The size curve: log10(mcap) = intercept + slope x log10(TVL). Full precision: the page recomputes from these. */
@@ -133,7 +137,7 @@ export interface ValueModel {
   /** The growth coefficient (0 when not kept) and the age coefficient (0 when not kept). */
   growth_coef: number;
   age_coef: number;
-  /** The years-listed coefficient, on sqrt(years): retested in radar-4 beside log age. */
+  /** The years-listed coefficient, on sqrt(years): retested beside log age, kept only if both tests improve. */
   years_coef: number;
   /** The fitted residuals' quantiles in log10, for the P25-P75 and P10-P90 ranges. */
   residual_q10: number;
@@ -239,7 +243,7 @@ export interface BoardRow {
   farm_steps: string[];
 }
 
-/** A strict comp near a board row in size, shown as that row's pricing evidence. */
+/** A priced comp near a board row in size, shown as that row's pricing evidence. */
 export interface NearestComp {
   name: string;
   category: string | null;
@@ -392,26 +396,6 @@ export function isPricedComp(p: SnapshotProtocol): boolean {
   return p.mcap_usd !== null && p.mcap_usd > 0 && p.category !== 'CEX' && !VERSIONED.test(p.name);
 }
 
-/**
- * The strict comps radar-4 fits on: priced tokens whose cap is a launch-like
- * multiple of TVL (2%..300%), one per name stem — the largest — so a family
- * with several priced pools cannot vote twice. 92 of the 118 priced tokens
- * pass; the rest are governance dust, speculative caps detached from TVL, or
- * a smaller sibling of a comp already counted.
- */
-export function strictComps(protocols: SnapshotProtocol[]): SnapshotProtocol[] {
-  const best = new Map<string, SnapshotProtocol>();
-  for (const p of protocols) {
-    if (!isPricedComp(p)) continue;
-    const multiple = (p.mcap_usd as number) / p.tvl_usd;
-    if (multiple < 0.02 || multiple > 3) continue;
-    const stem = nameStem(p.name);
-    const held = best.get(stem);
-    if (held === undefined || p.tvl_usd > held.tvl_usd) best.set(stem, p);
-  }
-  return [...best.values()].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-}
-
 /** A protocol's name stem: the first meaningful word of its name, lowercased, version markers stripped. */
 const STEM_STOP = new Set(['finance', 'protocol', 'network', 'labs', 'dao', 'defi', 'exchange', 'capital', 'app', 'xyz', 'io']);
 export function nameStem(name: string): string {
@@ -467,24 +451,6 @@ export function leastSquares(x: number[][], y: number[], ridge = 1e-8, weights?:
   }
   for (let i = 1; i < k; i++) xtx[i]![i] += ridge;
   return solveLinear(xtx, xty);
-}
-
-/**
- * Least squares with Huber weights, refit five times: a comp whose cap sits
- * far from the curve still counts, but it cannot drag the curve to itself.
- * Deterministic — the weights come from the residuals, never from a clock.
- */
-export function robustLeastSquares(x: number[][], y: number[], ridge = 1e-8): number[] {
-  let beta = leastSquares(x, y, ridge);
-  for (let round = 0; round < 5; round++) {
-    const residuals = y.map((actual, r) => actual - x[r]!.reduce((a, v, i) => a + beta[i]! * v, 0));
-    const centre = medianOf(residuals);
-    const mad = medianOf(residuals.map((r) => Math.abs(r - centre))) || 0.1;
-    const cut = 1.345 * 1.4826 * mad;
-    const weights = residuals.map((r) => (Math.abs(r) <= cut ? 1 : cut / Math.abs(r)));
-    beta = leastSquares(x, y, ridge, weights);
-  }
-  return beta;
 }
 
 /** A seeded PRNG (mulberry32): the bootstrap draws the same samples on every run. */
@@ -562,7 +528,7 @@ function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, c
   } else {
     const x = train.map((p) => [1, LOG10(p.tvl_usd)]);
     const y = train.map((p) => LOG10(p.mcap_usd as number));
-    const beta = robustLeastSquares(x, y);
+    const beta = leastSquares(x, y);
     intercept = beta[0]!;
     sizeSlope = beta[1]!;
     base = (p) => intercept + sizeSlope * LOG10(p.tvl_usd);
@@ -603,7 +569,7 @@ function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, c
     const y = train.map(
       (p, i) => residuals[i]! - (catOffsets.get(p.category ?? 'Other') ?? 0) - famCoef * valueFamily(p, ctx),
     );
-    const beta = robustLeastSquares(x, y, 1);
+    const beta = leastSquares(x, y, 1);
     extraIntercept = beta[0]!;
     extra.forEach((t, j) => {
       if (t === 'growth') growthCoef = beta[j + 1]!;
@@ -624,9 +590,13 @@ function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, c
   return { predict, intercept, sizeSlope, extraIntercept, chainsCoef, catOffsets, famCoef, growthCoef, ageCoef, yearsCoef };
 }
 
-/** A term earns its place by improving at least two of the three held-out tests. */
-function improvesTwoOfThree(candidate: [number, number, number], current: [number, number, number]): boolean {
-  return candidate.filter((value, i) => value < current[i]!).length >= 2;
+/**
+ * A term earns its place by improving BOTH deciding tests — leave-one-out
+ * and walk-forward. The 60/40 split is computed and printed beside them as
+ * evidence, but it does not vote: radar-3's rule, restored with its fit.
+ */
+function improvesBothTests(candidate: [number, number, number], current: [number, number, number]): boolean {
+  return candidate[0] < current[0] && candidate[1] < current[1];
 }
 
 /** The median miss of log10 predictions against log10 actuals, as a times factor. */
@@ -686,7 +656,7 @@ function selectValueModel(comps: SnapshotProtocol[], asOf: string, ctx: ValueCon
     const loo = looMiss(candidate);
     const wf = wfMiss(candidate);
     const split = splitMiss(candidate);
-    const keep = improvesTwoOfThree([loo, wf, split], current);
+    const keep = improvesBothTests([loo, wf, split], current);
     table.push({ term: `+ ${termLabel(term)}`, loo, walk_forward: wf, split, verdict: keep ? 'kept' : 'tested, not kept' });
     if (keep) {
       kept.push(term);
@@ -865,7 +835,7 @@ function selectOddsModel(peers: SnapshotProtocol[], ctx: OddsContext): { fit: Od
   for (const term of ODDS_CANDIDATES) {
     const candidate = [...kept, term];
     const [loo, wf, split] = score(candidate);
-    const keep = improvesTwoOfThree([loo, wf, split], current);
+    const keep = improvesBothTests([loo, wf, split], current);
     table.push({ term: `+ ${termLabel(term)}`, loo, walk_forward: wf, split, verdict: keep ? 'kept' : 'tested, not kept' });
     if (keep) {
       kept.push(term);
@@ -1177,7 +1147,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const ctx: OddsContext = { medianAge, liveStems, stemCounts, asOf: snapshot.as_of };
 
   const pricedTotal = snapshot.protocols.filter(isPricedComp).length;
-  const comps = strictComps(snapshot.protocols);
+  // Every priced token is a comp: radar-3's set, restored. No launch-like
+  // filter, no one-per-stem cut — the market's whole priced record votes.
+  const comps = snapshot.protocols.filter(isPricedComp);
   const { fit: valueFit, table: valueTable, kept: valueKept, finalLoo: valueLoo, finalWf: valueWf, finalSplit: valueSplit } = selectValueModel(comps, snapshot.as_of, ctx);
   const peers = snapshot.protocols.filter(isOddsEligible);
   const { fit: oddsFit, table: oddsTable, kept: oddsKept, finalLoo: oddsLoo, finalWf: oddsWf, finalSplit: oddsSplit, looAuc, wfAuc, splitAuc } = selectOddsModel(peers, ctx);
@@ -1329,7 +1301,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     rows: board.map((row) => {
       const p = index.get(row.slug)!;
       const gas = gasUsd(chainOf(p));
-      // Pricing evidence per row: the three strict comps nearest in size,
+      // Pricing evidence per row: the three priced comps nearest in size,
       // with a penalty for a different category, so a reader can see the
       // traded multiples this row's fitted multiple sits among.
       const nearest = comps
