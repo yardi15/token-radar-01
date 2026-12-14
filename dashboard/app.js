@@ -1,17 +1,11 @@
-// Token Radar's dashboard (radar-5). Reads window.RADAR (written beside
-// dashboard/ by main.ts): KPIs, ledger, held-out evidence, ranked board with
-// farm verdicts, top farm plans open, detail per protocol. No network.
-//
-// Evidence, recomputed at run time and printed on the page: value by least
-// squares on all 118 priced comps (size curve + chain count kept; category,
-// family, growth, age, years-listed tested, not kept) — miss x3.39 LOO,
-// x2.81 walk-forward, x2.48 split 60/40, vs x4.88/x4.72/x4.85 flat. Odds by
-// logistic regression on 442 peers (age + family + growth): Brier 0.176 /
-// 0.214 / 0.238 vs 0.248 / 0.307 / 0.302 base, AUC 0.81 / 0.74 / 0.66. A
-// term is kept only if it improves BOTH LOO and walk-forward; the split is
-// a third witness. Coverage: 198 rows (40 watchlist + 138 early + 20
-// off-list) of 758 protocols, one ledger group each; all 198 recompute in
-// this browser to board.json's numbers, whose SHA-256 badge is shown.
+// Token Radar (radar-6). Reads window.RADAR (beside dashboard/, by main.ts):
+// 758 accounting (198 ranked + 560 set aside), KPIs, held-out evidence,
+// board with bootstrap rank ranges, farm plans open, detail per protocol.
+// No network. Scorecard, recomputed at run time: value on 118 priced comps,
+// Huber robust kept (miss x3.36 LOO, x2.71 walk-forward, x2.14 split vs
+// x4.88/x4.72/x4.85 flat; least squares x2.81 WF). Odds on 442 peers: Brier
+// 0.176/0.214/0.238, AUC 0.81/0.74/0.66. All 198 rows recompute in-browser
+// to board.json's numbers; its SHA-256 badge is shown.
 (function () {
   'use strict';
 
@@ -73,7 +67,7 @@
     return node;
   }
 
-  // The value model, in the page, coefficients at full precision from data.js.
+  // Value model in-page, full-precision coefficients.
   function logValueOf(row) {
     var age = row.age_days === null ? DATA.median_age_days : row.age_days;
     var growth = row.change_7d === null ? 0 : Math.sign(row.change_7d) * Math.log1p(Math.abs(row.change_7d));
@@ -100,7 +94,7 @@
   function impliedOf(row) {
     return Math.max(1, Math.round(Math.pow(10, logValueOf(row)) * oddsOf(row)));
   }
-  // The odds' parts, in logits, for the detail view.
+  // Odds parts, in logits, for the detail view.
   function oddsParts(row) {
     var age = row.age_days === null ? DATA.median_age_days : row.age_days;
     var growth = row.change_7d === null ? 0 : Math.sign(row.change_7d) * Math.log1p(Math.abs(row.change_7d));
@@ -134,7 +128,7 @@
     return c;
   }
 
-  // Badge verification: every row recomputed, ranks in order, totals equal.
+  // Badge check: rows recomputed, ranks in order, totals equal.
   function verify() {
     var matched = 0, sumStored = 0, sumRecomputed = 0, ranksOk = true;
     DATA.rows.forEach(function (r, i) {
@@ -232,7 +226,7 @@
     var vc = verdictCounts();
     return el('section', { class: 'kpis' },
       kpi('Out-of-sample miss, walk-forward', fmtMult(V.walk_forward_miss),
-        'vs ' + fmtMult(V.baseline_walk_forward) + ' flat; LOO ' + fmtMult(V.loo_miss) + ' · split ' + fmtMult(V.split_miss)),
+        'vs ' + fmtMult(V.baseline_walk_forward) + ' flat; LOO ' + fmtMult(V.loo_miss) + ' · split ' + fmtMult(V.split_miss) + '; Huber ' + fmtMult(V.huber_walk_forward) + ' WF, ' + (V.huber_kept ? 'kept' : 'not kept')),
       kpi('Is the printed range honest?', Math.round(V.wf_in_2575 * 100) + '% · ' + Math.round(V.wf_in_1090 * 100) + '%',
         'inside P25–P75 · P10–P90 (stated 50% · 80%)'),
       kpi('Token odds Brier · AUC', O.loo_brier.toFixed(3) + ' · ' + O.loo_auc.toFixed(2),
@@ -244,7 +238,7 @@
       kpi('Priced comps · watchlist', V.comps + ' of ' + V.priced_total + ' · ' + DATA.watchlist_size + '/' + DATA.watchlist_size,
         'every priced token is a comp'),
       el('p', { class: 'formula-line' },
-        'Implied value = value if it launches (least-squares size curve on ' + V.comps + ' priced comps) × token odds. Every coefficient is fitted on this snapshot and tested held-out three ways.')
+        'Implied value = value if it launches (' + (V.huber_kept ? 'Huber robust' : 'least-squares') + ' size curve on ' + V.comps + ' priced comps) × token odds. Ranks carry bootstrap P10–P90 ranges (' + DATA.bootstrap_refits + ' comp-resample refits). Every coefficient is fitted on this snapshot and tested held-out three ways.')
     );
   }
 
@@ -273,8 +267,8 @@
     badges.appendChild(el('span', { class: 'badge ok', text: '✓ ledger ' + total + ' / ' + total }));
     if (window.RADAR_BOARD_SHA256) badges.appendChild(el('span', { class: 'badge ok', title: window.RADAR_BOARD_SHA256, text: '✓ board.json sha256 ' + window.RADAR_BOARD_SHA256.slice(0, 16) + '…' }));
     return el('section', { class: 'ledger' },
-      el('div', { class: 'ledger-head' }, el('h2', { text: 'Protocol accounting' }),
-        el('span', { class: 'sub', text: 'all ' + total + ' snapshot protocols in exactly one group' })),
+      el('div', { class: 'ledger-head' }, el('h2', { text: total + ' accounting' }),
+        el('span', { class: 'sub', text: 'every snapshot protocol in exactly one group: ' + DATA.board_size + ' ranked (' + ledgerCount('ranked-watchlist') + ' watchlist + ' + ledgerCount('ranked-early') + ' early + ' + ledgerCount('ranked-off-list') + ' off-list) + ' + (total - DATA.board_size) + ' set aside, counts sum to ' + total })),
       bar, legend, badges);
   }
 
@@ -333,7 +327,7 @@
     );
   }
 
-  // Top three farm plans, open by default, seven steps each.
+  // Top three farm plans, open, seven steps each.
   function topPlans() {
     var cards = DATA.rows.slice(0, 3).map(function (r) {
       var vd = verdictOf(r);
@@ -478,7 +472,7 @@
         onclick: function () { openDetail(r.slug); },
         onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
       },
-        el('td', { class: 'num rank', text: String(r.rank) }),
+        el('td', { class: 'num rank' }, String(r.rank), el('span', { class: 'sub range', text: '#' + r.rank_lo + '–' + r.rank_hi })),
         el('td', null, el('div', { class: 'name' },
           el('div', null, el('b', { text: r.name }), ' ',
             el('span', { class: 'tag ' + (r.set === 'watchlist' ? 'watch' : r.set === 'early' ? 'early' : 'off'), text: r.set === 'watchlist' ? 'Watchlist' : r.set === 'early' ? 'Early' : 'Off-list' })),
@@ -514,7 +508,7 @@
         el('table', null,
           el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. ' + DATA.board_size + ' of ' + DATA.board_size + ' rows · ' + fmtUsd(totalTvl) + ' TVL · ' + fmtUsd(totalImplied) + ' implied. Select a row for its model, verdict and farm plan.' }),
           el('thead', null, el('tr', null,
-            sortHeader('implied', '#'),
+            sortHeader('implied', '# · bootstrap P10–P90'),
             sortHeader('name', 'Protocol'),
             sortHeader('tvl', 'TVL'),
             sortHeader('growth', '7d'),
@@ -559,7 +553,7 @@
     );
   }
 
-  // Scatter: priced comps and board implied values on log scales, SVG in code.
+  // Scatter: comps and board values, log scales.
   function scatter() {
     var W = 640, H = 260, PL = 44, PR = 12, PT = 12, PB = 30;
     var pts = DATA.scatter;
@@ -609,7 +603,7 @@
         '\nimplied = round(if it launches × token odds)'
       ),
       el('div', { class: 'model-grid' },
-        el('div', { class: 'model-cell' }, el('b', { text: 'Every priced token, least squares' }), el('span', { text: 'All ' + V.comps + ' priced tokens are comps — no launch-like filter, no hand-picking. The least-squares size curve on them misses by ' + fmtMult(V.walk_forward_miss) + ' walk-forward against ' + fmtMult(V.baseline_walk_forward) + ' flat, ' + fmtMult(V.split_miss) + ' on the 60/40 split.' })),
+        el('div', { class: 'model-cell' }, el('b', { text: 'Every priced token, Huber retested' }), el('span', { text: 'All ' + V.comps + ' priced tokens are comps. Least squares misses ' + fmtMult(V.walk_forward_miss) + ' walk-forward; Huber robust weights on the same full set miss ' + fmtMult(V.huber_walk_forward) + ' (LOO ' + fmtMult(V.huber_loo) + ', split ' + fmtMult(V.huber_split) + ') and are ' + (V.huber_kept ? 'kept, because walk-forward improved.' : 'not kept, because walk-forward did not improve.') + ' Rank ranges: ' + DATA.bootstrap_refits + ' comp-resample refits, P10–P90 per row.' })),
         el('div', { class: 'model-cell' }, el('b', { text: 'Odds from the peers\u2019 record' }), el('span', { text: O.peers_with_token + ' of ' + O.peers + ' eligible protocols record a token. Age, a shared name stem and seven-day growth predict it; size and chain count do not. Brier ' + O.loo_brier.toFixed(3) + ' vs ' + O.baseline_loo.toFixed(3) + ' base, AUC ' + O.loo_auc.toFixed(2) + ' LOO / ' + O.walk_forward_auc.toFixed(2) + ' walk-forward.' })),
         el('div', { class: 'model-cell' }, el('b', { text: 'Verdicts are arithmetic' }), el('span', { text: 'The plan is a share of the protocol\u2019s TVL, the drop is that share of the implied value at the drop share, fees are the farm\u2019s own gas. FARM beats a T-bill and $25 an hour; move the sliders and the verdicts recompute. The range is the fitted residuals: P25–P75 holds ' + Math.round(V.loo_in_2575 * 100) + '% of held-out caps.' }))
       ),
@@ -659,6 +653,7 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Name stem shared with a token' }), el('b', { class: 'num', text: row.family ? 'yes' : 'no' })),
         el('div', null, el('span', { text: 'Token odds' }), el('b', { class: 'num', text: fmtOdds(row.token_odds) })),
+        el('div', null, el('span', { text: 'Bootstrap rank range P10–P90' }), el('b', { class: 'num', text: '#' + row.rank_lo + ' – #' + row.rank_hi })),
         el('div', null, el('span', { text: 'Range P25–P75' }), el('b', { class: 'num', text: fmtUsd(row.range_p25_usd) + ' – ' + fmtUsd(row.range_p75_usd) })),
         el('div', { class: 'total' }, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
@@ -717,7 +712,7 @@
     showDialog();
   }
 
-  // Refresh what moves with state; controls stay put, focus survives.
+  // Refresh state-driven parts; controls keep focus.
   function refresh() {
     refs.kpis.textContent = '';
     refs.kpis.appendChild(kpis());
@@ -737,9 +732,9 @@
   (function build() {
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
+    shell.appendChild(ledger());
     refs.kpis = el('div');
     shell.appendChild(refs.kpis);
-    shell.appendChild(ledger());
     refs.evidence = el('div');
     refs.evidence.appendChild(evidence());
     shell.appendChild(refs.evidence);

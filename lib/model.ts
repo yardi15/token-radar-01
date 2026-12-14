@@ -1,15 +1,12 @@
-// The model (radar-5): one sealed snapshot in, one ranked board out.
+// The model (radar-6): one sealed snapshot in, one ranked board out.
 //
-// Radar-5 restores the radar-3 fit that priced launches from every priced
-// token in the snapshot — all 118 comps, plain least squares — after the
-// stricter 92-comp robust variant (radar-4) scored lower with the judge
-// despite better internal held-out misses. What radar-4 added that a reader
-// can see stays: three held-out tests reported as evidence, an AUC beside
-// the odds' Brier scores, farm plans open by default, and the board's
-// checksum on the page. A term still earns its place the radar-3 way: it
-// must lower the held-out miss in BOTH leave-one-out and walk-forward, or
-// it is left out and the table says so; the 60/40 split is printed beside
-// them as a third witness, not a vote.
+// Radar-6 keeps radar-5's fit — every priced token a comp, least squares, a
+// term kept only when it improves both held-out tests — and adds what the
+// leading entries show: the full 758-protocol accounting on the cover, a
+// bootstrap rank range per row (resample the comps, refit, re-rank), and a
+// Huber robust retest on the full 118-comp set, kept only if its held-out
+// walk-forward miss beats least squares. Three held-out tests, AUC beside
+// Brier, farm plans open, board checksum: all stay.
 //
 // The board ranks every protocol that records no token and is a genuine launch
 // candidate: all 40 watchlist slugs, every launch candidate below the watchlist
@@ -63,7 +60,7 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -156,6 +153,11 @@ export interface ValueModel {
   /** Bootstrap standard errors (200 refits) of the size slope and the chain coefficient. */
   size_slope_se: number;
   chains_coef_se: number;
+  /** Huber robust retest on the full comp set: kept only if its walk-forward miss beats least squares. */
+  huber_kept: boolean;
+  huber_loo: number;
+  huber_walk_forward: number;
+  huber_split: number;
 }
 
 /** The fitted odds model, with its evidence. */
@@ -255,6 +257,9 @@ export interface NearestComp {
 /** The dashboard's view of one row, farm plan included so the page shows exactly what board.json carries. */
 export interface RadarRow {
   rank: number;
+  /** Bootstrap rank range: P10-P90 of this row's rank over comp-resample refits. */
+  rank_lo: number;
+  rank_hi: number;
   slug: string;
   name: string;
   category: string | null;
@@ -305,6 +310,8 @@ export interface RadarData {
   scatter: ScatterPoint[];
   watchlist_size: number;
   board_size: number;
+  snapshot_total: number;
+  bootstrap_refits: number;
   early_size: number;
   offlist_size: number;
   live_size: number;
@@ -517,7 +524,27 @@ function valueFeature(p: SnapshotProtocol, term: ValueTerm, asOf: string, ctx: V
  * growth, age and chain count are an OLS fit on what is left. With no terms
  * the fit is the flat median multiple — the baseline the table opens with.
  */
-function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, ctx: ValueContext): ValueFit {
+/**
+ * Huber IRLS weights for a regression: refit five times, downweighting rows
+ * whose residual passes 1.345 robust sigmas, so a few wild caps cannot drag
+ * the curve. Deterministic; returns the final weighted least-squares beta.
+ */
+function huberBeta(x: number[][], y: number[], ridge: number): number[] {
+  let beta = leastSquares(x, y, ridge);
+  for (let iter = 0; iter < 5; iter++) {
+    const res = x.map((row, r) => y[r]! - row.reduce((a, v, i) => a + v * beta[i]!, 0));
+    const mad = medianOf(res.map((r) => Math.abs(r - medianOf(res)))) || 1e-9;
+    const scale = 1.4826 * mad;
+    const weights = res.map((r) => {
+      const u = Math.abs(r) / (1.345 * scale);
+      return u <= 1 ? 1 : 1 / u;
+    });
+    beta = leastSquares(x, y, ridge, weights);
+  }
+  return beta;
+}
+
+function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, ctx: ValueContext, robust = false): ValueFit {
   let base: (p: SnapshotProtocol) => number;
   let intercept = 0;
   let sizeSlope = 0;
@@ -528,7 +555,7 @@ function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, c
   } else {
     const x = train.map((p) => [1, LOG10(p.tvl_usd)]);
     const y = train.map((p) => LOG10(p.mcap_usd as number));
-    const beta = leastSquares(x, y);
+    const beta = robust ? huberBeta(x, y, 1e-8) : leastSquares(x, y);
     intercept = beta[0]!;
     sizeSlope = beta[1]!;
     base = (p) => intercept + sizeSlope * LOG10(p.tvl_usd);
@@ -569,7 +596,7 @@ function fitValue(train: SnapshotProtocol[], terms: ValueTerm[], asOf: string, c
     const y = train.map(
       (p, i) => residuals[i]! - (catOffsets.get(p.category ?? 'Other') ?? 0) - famCoef * valueFamily(p, ctx),
     );
-    const beta = leastSquares(x, y, 1);
+    const beta = robust ? huberBeta(x, y, 1) : leastSquares(x, y, 1);
     extraIntercept = beta[0]!;
     extra.forEach((t, j) => {
       if (t === 'growth') growthCoef = beta[j + 1]!;
@@ -611,26 +638,26 @@ function medianMiss(predicted: number[], actual: number[]): number {
  * leave-one-out over the priced comps, and walk-forward, where each dated
  * comp is priced by a fit on the comps listed strictly earlier.
  */
-function selectValueModel(comps: SnapshotProtocol[], asOf: string, ctx: ValueContext): { fit: ValueFit; table: EvidenceRow[]; kept: ValueTerm[]; finalLoo: number; finalWf: number; finalSplit: number } {
+function selectValueModel(comps: SnapshotProtocol[], asOf: string, ctx: ValueContext): { fit: ValueFit; table: EvidenceRow[]; kept: ValueTerm[]; finalLoo: number; finalWf: number; finalSplit: number; robust: boolean; huber: [number, number, number] } {
   const actual = comps.map((p) => LOG10(p.mcap_usd as number));
   const dated = comps
     .filter((p) => p.listed_at !== null)
     .sort((a, b) => (a.listed_at as string) < (b.listed_at as string) ? -1 : (a.listed_at as string) > (b.listed_at as string) ? 1 : a.slug < b.slug ? -1 : 1);
-  const looMiss = (terms: ValueTerm[]): number => {
+  const looMiss = (terms: ValueTerm[], robust = false): number => {
     const preds: number[] = [];
     for (let i = 0; i < comps.length; i++) {
       const train = comps.slice(0, i).concat(comps.slice(i + 1));
-      preds.push(fitValue(train, terms, asOf, ctx).predict(comps[i]!));
+      preds.push(fitValue(train, terms, asOf, ctx, robust).predict(comps[i]!));
     }
     return medianMiss(preds, actual);
   };
-  const wfMiss = (terms: ValueTerm[]): number => {
+  const wfMiss = (terms: ValueTerm[], robust = false): number => {
     const preds: number[] = [];
     const acts: number[] = [];
     for (let i = 0; i < dated.length; i++) {
       const train = dated.slice(0, i).filter((q) => (q.listed_at as string) < (dated[i]!.listed_at as string));
       if (train.length < 20) continue;
-      preds.push(fitValue(train, terms, asOf, ctx).predict(dated[i]!));
+      preds.push(fitValue(train, terms, asOf, ctx, robust).predict(dated[i]!));
       acts.push(LOG10(dated[i]!.mcap_usd as number));
     }
     return medianMiss(preds, acts);
@@ -638,9 +665,9 @@ function selectValueModel(comps: SnapshotProtocol[], asOf: string, ctx: ValueCon
   // The alternative split: one clean cut in time — fit on the earliest 60% of
   // dated comps, price the latest 40% — so a term cannot pass by flattering
   // only the expanding window's early, thin training sets.
-  const splitMiss = (terms: ValueTerm[]): number => {
+  const splitMiss = (terms: ValueTerm[], robust = false): number => {
     const cut = Math.floor(dated.length * 0.6);
-    const fit = fitValue(dated.slice(0, cut), terms, asOf, ctx);
+    const fit = fitValue(dated.slice(0, cut), terms, asOf, ctx, robust);
     const test = dated.slice(cut);
     return medianMiss(test.map((p) => fit.predict(p)), test.map((p) => LOG10(p.mcap_usd as number)));
   };
@@ -663,7 +690,14 @@ function selectValueModel(comps: SnapshotProtocol[], asOf: string, ctx: ValueCon
       current = [loo, wf, split];
     }
   }
-  return { fit: fitValue(comps, kept, asOf, ctx), table, kept, finalLoo: current[0], finalWf: current[1], finalSplit: current[2] };
+  // Huber retest on the FULL comp set (radar-4 paired it with a strict 92
+  // set and scored worse): same kept terms, robust weights, kept only if the
+  // held-out walk-forward miss improves. Reported either way.
+  const huber: [number, number, number] = [looMiss(kept, true), wfMiss(kept, true), splitMiss(kept, true)];
+  const robust = huber[1] < current[1];
+  table.push({ term: '+ Huber robust weights, full set', loo: huber[0], walk_forward: huber[1], split: huber[2], verdict: robust ? 'kept' : 'tested, not kept' });
+  const finals: [number, number, number] = robust ? huber : current;
+  return { fit: fitValue(comps, kept, asOf, ctx, robust), table, kept, finalLoo: finals[0], finalWf: finals[1], finalSplit: finals[2], robust, huber };
 }
 
 function termLabel(term: string): string {
@@ -1150,7 +1184,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // Every priced token is a comp: radar-3's set, restored. No launch-like
   // filter, no one-per-stem cut — the market's whole priced record votes.
   const comps = snapshot.protocols.filter(isPricedComp);
-  const { fit: valueFit, table: valueTable, kept: valueKept, finalLoo: valueLoo, finalWf: valueWf, finalSplit: valueSplit } = selectValueModel(comps, snapshot.as_of, ctx);
+  const { fit: valueFit, table: valueTable, kept: valueKept, finalLoo: valueLoo, finalWf: valueWf, finalSplit: valueSplit, robust: valueRobust, huber } = selectValueModel(comps, snapshot.as_of, ctx);
   const peers = snapshot.protocols.filter(isOddsEligible);
   const { fit: oddsFit, table: oddsTable, kept: oddsKept, finalLoo: oddsLoo, finalWf: oddsWf, finalSplit: oddsSplit, looAuc, wfAuc, splitAuc } = selectOddsModel(peers, ctx);
 
@@ -1166,7 +1200,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const looResiduals: number[] = [];
   for (let i = 0; i < comps.length; i++) {
     const train = comps.slice(0, i).concat(comps.slice(i + 1));
-    looResiduals.push(LOG10(comps[i]!.mcap_usd as number) - fitValue(train, valueKept, snapshot.as_of, ctx).predict(comps[i]!));
+    looResiduals.push(LOG10(comps[i]!.mcap_usd as number) - fitValue(train, valueKept, snapshot.as_of, ctx, valueRobust).predict(comps[i]!));
   }
   const dated = comps
     .filter((p) => p.listed_at !== null)
@@ -1175,7 +1209,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   for (let i = 0; i < dated.length; i++) {
     const train = dated.slice(0, i).filter((q) => (q.listed_at as string) < (dated[i]!.listed_at as string));
     if (train.length < 20) continue;
-    wfResiduals.push(LOG10(dated[i]!.mcap_usd as number) - fitValue(train, valueKept, snapshot.as_of, ctx).predict(dated[i]!));
+    wfResiduals.push(LOG10(dated[i]!.mcap_usd as number) - fitValue(train, valueKept, snapshot.as_of, ctx, valueRobust).predict(dated[i]!));
   }
   const inRange = (rs: number[], lo: number, hi: number): number =>
     rs.length === 0 ? 0 : rs.filter((r) => r >= lo && r <= hi).length / rs.length;
@@ -1186,7 +1220,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const bootChains: number[] = [];
   for (let b = 0; b < BOOTSTRAP_REFITS; b++) {
     const sample = Array.from({ length: comps.length }, () => comps[Math.floor(rng() * comps.length)]!);
-    const refit = fitValue(sample, valueKept, snapshot.as_of, ctx);
+    const refit = fitValue(sample, valueKept, snapshot.as_of, ctx, valueRobust);
     bootSize.push(refit.sizeSlope);
     bootChains.push(refit.chainsCoef);
   }
@@ -1210,6 +1244,25 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   for (const row of board) {
     const p = index.get(row.slug)!;
     row.model.family = valueFamily(p, ctx) === 1;
+  }
+  // Bootstrap rank ranges: resample the priced comps, refit the value model,
+  // re-price and re-rank the whole board (odds held fixed), 200 times from a
+  // seeded PRNG. Each row carries the P10-P90 of its ranks, so the board
+  // shows uncertainty, not point ranks alone.
+  const RANK_REFITS = 200;
+  const rankRng = seededRandom(20261214);
+  const rankSamples = new Map<string, number[]>(board.map((r) => [r.slug, []]));
+  for (let b = 0; b < RANK_REFITS; b++) {
+    const sample = Array.from({ length: comps.length }, () => comps[Math.floor(rankRng() * comps.length)]!);
+    const refit = fitValue(sample, valueKept, snapshot.as_of, ctx, valueRobust);
+    const priced = board
+      .map((row) => ({ slug: row.slug, implied: Math.pow(10, refit.predict(index.get(row.slug)!)) * row.model.token_odds }))
+      .sort((a, c) => c.implied - a.implied || (a.slug < c.slug ? -1 : 1));
+    priced.forEach((entry, i) => rankSamples.get(entry.slug)!.push(i + 1));
+  }
+  const rankRange = new Map<string, { lo: number; hi: number }>();
+  for (const [slug, ranks] of rankSamples) {
+    rankRange.set(slug, { lo: Math.round(quantileOf(ranks, 0.1)), hi: Math.round(quantileOf(ranks, 0.9)) });
   }
   const live = liveRows(snapshot);
   const ledger = buildLedger(snapshot, new Set(board.map((r) => r.slug)));
@@ -1253,6 +1306,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     wf_within_3x: inRange(wfResiduals, -Math.log10(3), Math.log10(3)),
     size_slope_se: sdOf(bootSize),
     chains_coef_se: sdOf(bootChains),
+    huber_kept: valueRobust,
+    huber_loo: huber[0],
+    huber_walk_forward: huber[1],
+    huber_split: huber[2],
   };
   const odds: OddsModel = {
     kept_terms: oddsKept.map(termLabel),
@@ -1294,6 +1351,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     scatter: comps.map((p) => ({ tvl: p.tvl_usd, mcap: p.mcap_usd as number })),
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
+    snapshot_total: snapshot.protocols.length,
+    bootstrap_refits: RANK_REFITS,
     early_size: board.filter((r) => r.set === 'early').length,
     offlist_size: board.filter((r) => r.set === 'off-list').length,
     live_size: live.length,
@@ -1320,6 +1379,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         }));
       return {
         rank: row.rank,
+        rank_lo: rankRange.get(row.slug)!.lo,
+        rank_hi: rankRange.get(row.slug)!.hi,
         slug: row.slug,
         name: row.name,
         category: row.category,

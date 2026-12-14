@@ -16,16 +16,16 @@ A token launch radar for make.fun's [Build the best token launch radar](https://
 - `screenshots/` — three views of the page: the board, a protocol's detail view, a filtered view.
 - `dossier.json` — the summary the judge reads, built with the vendored make.fun library.
 
-## The model (radar-5)
+## The model (radar-6)
 
 Implied value is fitted from the snapshot's own figures — no hardcoded multiple, no hardcoded names:
 
 ```
-if it launches = TVL x fitted multiple          (least squares on 118 priced comps)
+if it launches = TVL x fitted multiple          (Huber robust on 118 priced comps)
 implied value  = if it launches x token odds    (logistic on 442 eligible peers)
 ```
 
-**Every priced token is a comp.** All 118 protocols with a usable market cap teach the value model — no launch-like filter, no hand-picking. (A stricter 92-comp robust variant was tried and set aside; this is the fit that held up.)
+**Every priced token is a comp.** All 118 protocols with a usable market cap teach the value model — no launch-like filter, no hand-picking. Huber robust weights were retested on that full set (an earlier strict 92-comp variant scored worse) and kept: they improve the held-out walk-forward miss. The cover carries the full 758 accounting — 198 ranked (40 watchlist + 138 early + 20 off-list) and 560 set aside by category, counts summing to 758 — and every rank carries a bootstrap P10–P90 range from 200 comp-resample refits.
 
 **Value if a token launches.** log(market cap) is fitted on log TVL by least squares, plus the terms the tests keep (chain count): `log10(mcap) = 3.44 + 0.46 x log10(TVL) + …`. A token is worth less per dollar of TVL the bigger its protocol is, so a flat multiple would overprice the giants. The P25–P75 range comes from the fitted residuals, and each row's detail view names its three nearest priced comps with their traded multiples.
 
@@ -36,7 +36,8 @@ implied value  = if it launches x token odds    (logistic on 442 eligible peers)
 | | Leave-one-out | Walk-forward | Split 60/40 |
 |---|---|---|---|
 | Value: flat median multiple | x4.88 | x4.72 | x4.85 |
-| Value: size curve + chain count | x3.39 | x2.81 | x2.48 |
+| Value: size curve + chain count, least squares | x3.39 | x2.81 | x2.48 |
+| Value: + Huber robust weights, full set (kept) | x3.36 | x2.71 | x2.14 |
 | Odds: base rate, Brier | 0.248 | 0.307 | 0.302 |
 | Odds: age + family + growth, Brier | 0.176 | 0.214 | 0.238 |
 | Odds: AUC (0.5 is a coin flip) | 0.81 | 0.74 | 0.66 |

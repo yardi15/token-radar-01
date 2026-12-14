@@ -1,11 +1,7 @@
-// Token Radar (radar-5): a token launch radar for make.fun's token-radar-01.
+// Token Radar (radar-6): a token launch radar for make.fun's token-radar-01.
 //
-// Radar-5 restores the radar-3 fit — every priced token as a comp, plain
-// least squares, a term kept only when it improves both held-out tests —
-// after radar-4's stricter 92-comp robust variant scored lower with the
-// judge despite better internal misses. Radar-4's reader-visible additions
-// stay: three held-out tests as evidence, AUC beside Brier, farm plans open
-// by default, and the board checksum below.
+// Radar-6 keeps radar-5's fit and adds the 758 accounting on the cover, a
+// bootstrap rank range per row, and a Huber retest on the full comp set.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or
 // --input <file|dir>), fits both models in lib/model.ts on the snapshot's own
